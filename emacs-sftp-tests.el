@@ -187,6 +187,35 @@
          (entries (emacs-sftp--parse-ls out)))
     (should (assoc "my file.txt" entries))))
 
+(ert-deftest emacs-sftp-test-check-error-ignores-filenames ()
+  ;; A listing whose file names contain error keywords (e.g. "parse_failure.txt")
+  ;; must NOT be mistaken for an sftp error -- even with case-fold-search on.
+  (let ((case-fold-search t)
+        (listing (concat
+                  "-rw-rw----    1 1000 1000  28635 Jan  1  2025 parse_failure.txt\n"
+                  "-rw-rw----    1 1000 1000    123 Jul  7 09:12 Invalid.c\n"
+                  "-rw-rw----    1 1000 1000    123 Jul  7 09:12 not_found.txt\n")))
+    (should-not (emacs-sftp--check-error listing "listing")))
+  ;; A genuine error line (not an ls entry) still signals.
+  (should-error (emacs-sftp--check-error
+                 "Couldn't stat remote file: No such file or directory" "get")))
+
+(ert-deftest emacs-sftp-test-normalize-ls-line ()
+  ;; single-digit day gets right-justified to two columns for Dired
+  (should (equal (emacs-sftp--normalize-ls-line
+                  "-rw-rw----    1 1000 1000  102 Jul 7 15:13 .authorized_keys")
+                 "-rw-rw----    1 1000 1000  102 Jul  7 15:13 .authorized_keys"))
+  (should (equal (emacs-sftp--normalize-ls-line
+                  "-rw-rw----    1 1000 1000  10 Apr 2  2018 .signature")
+                 "-rw-rw----    1 1000 1000  10 Apr  2  2018 .signature"))
+  ;; two-digit day left unchanged
+  (should (equal (emacs-sftp--normalize-ls-line
+                  "-rw-rw----    1 1000 1000  10 May 17  2017 .gitignore")
+                 "-rw-rw----    1 1000 1000  10 May 17  2017 .gitignore"))
+  ;; non-listing lines pass through untouched
+  (should (equal (emacs-sftp--normalize-ls-line "") ""))
+  (should (equal (emacs-sftp--normalize-ls-line "total 42") "total 42")))
+
 (ert-deftest emacs-sftp-test-mode-string-to-int ()
   (should (= (emacs-sftp--mode-string-to-int "-rw-r--r--") #o644))
   (should (= (emacs-sftp--mode-string-to-int "-rwxr-xr-x") #o755))

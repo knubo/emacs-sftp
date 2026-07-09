@@ -331,10 +331,17 @@ The echoed command line and the trailing prompt are stripped."
 
 (defun emacs-sftp--check-error (output context)
   "Signal an error when sftp OUTPUT looks like a failure.
-CONTEXT is a human-readable description used in the message."
-  (when (string-match emacs-sftp--error-regexp output)
-    (error "sftp: %s: %s" context
-           (string-trim (car (split-string output "\n" t))))))
+CONTEXT is a human-readable description used in the message.
+
+Match case-sensitively (sftp's own error wording is fixed-case) and
+ignore lines that are valid `ls -l' entries, whose file names may
+legitimately contain words like \"Failure\" or \"Invalid\" -- e.g. a
+file called \"parse_failure.txt\" must not be mistaken for an error."
+  (let ((case-fold-search nil))
+    (dolist (line (split-string output "\n" t))
+      (when (and (string-match-p emacs-sftp--error-regexp line)
+                 (not (string-match-p emacs-sftp--ls-line-regexp line)))
+        (error "sftp: %s: %s" context (string-trim line))))))
 
 (defun emacs-sftp--quote (s)
   "Quote S for the sftp command line."
@@ -379,6 +386,28 @@ CONTEXT is a human-readable description used in the message."
           "[[:space:]]+\\([A-Za-z]+[[:space:]]+[0-9]+[[:space:]]+[0-9:]+\\)" ; 6 date
           "[[:space:]]+\\(.*\\)$")                  ; 7 name
   "Regexp parsing one line of sftp `ls -l' output.")
+
+(defun emacs-sftp--normalize-ls-line (line)
+  "Right-justify the day in LINE's date column to two columns for Dired.
+Some sftp servers print single-digit days with a single leading space
+\(\"Jul 7 15:13\"); Dired's `directory-listing-before-filename-regexp'
+expects the GNU two-column form \(\"Jul  7 15:13\") and otherwise fails
+to locate the file name, leaving the line unparsable in the buffer.
+Lines that are not `ls -l' entries are returned unchanged."
+  (if (string-match emacs-sftp--ls-line-regexp line)
+      (let ((b (match-beginning 6))
+            (e (match-end 6))
+            (date (match-string 6 line)))
+        (if (string-match
+             "\\`\\([A-Za-z]+\\)[[:space:]]+\\([0-9]+\\)\\([[:space:]].*\\)\\'"
+             date)
+            (concat (substring line 0 b)
+                    (match-string 1 date) " "
+                    (format "%2s" (match-string 2 date))
+                    (match-string 3 date)
+                    (substring line e))
+          line))
+    line))
 
 (defun emacs-sftp--parse-date (s)
   "Best-effort parse of an ls date string S into an Emacs time value."
@@ -715,6 +744,8 @@ ATTRS is in `file-attributes' format."
                                   (emacs-sftp--quote (emacs-sftp-loc-path loc))))))
           (emacs-sftp--check-error out "listing directory")
           (setq out (replace-regexp-in-string "\r" "" out))
+          (setq out (mapconcat #'emacs-sftp--normalize-ls-line
+                               (split-string out "\n") "\n"))
           (insert out)
           (unless (bolp) (insert "\n")))
       ;; single-file (non -d) listing
